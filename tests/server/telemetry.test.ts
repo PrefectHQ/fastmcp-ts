@@ -58,7 +58,7 @@ describe('OpenTelemetry server spans', () => {
       'jsonrpc.request.id': '1',
       'enduser.id': 'actor-1',
     })
-    expect(span.status.code).not.toBe(SpanStatusCode.ERROR)
+    expect(span.status.code).toBe(SpanStatusCode.UNSET)
   })
 
   it('marks a tool that throws as a tool error', async () => {

@@ -4,11 +4,8 @@ import type { JSONRPCRequest, Result, ServerContext } from '@modelcontextprotoco
 
 type RequestHandler = (request: JSONRPCRequest, ctx: ServerContext) => Promise<Result>
 
-/**
- * The SDK `Server` with one OpenTelemetry SERVER span around each MCP request it
- * handles, named and attributed per the OpenTelemetry MCP semantic conventions.
- * Spans go to the app's registered tracer provider, and are no-ops without one.
- */
+type TracedTarget = { param: 'name' | 'uri'; attributes: (target: string) => Attributes }
+
 export class TracedServer extends Server {
   protected override _wrapHandler(method: string, handler: RequestHandler): RequestHandler {
     const validated = super._wrapHandler(method, handler)
@@ -39,9 +36,9 @@ export class TracedServer extends Server {
   }
 }
 
-const RESOURCE_TARGET = { param: 'uri', attributes: (uri: string) => ({ 'mcp.resource.uri': uri }) } as const
+const RESOURCE_TARGET: TracedTarget = { param: 'uri', attributes: (uri) => ({ 'mcp.resource.uri': uri }) }
 
-const TRACED_TARGETS: Partial<Record<string, { param: 'name' | 'uri'; attributes: (target: string) => Attributes }>> = {
+const TRACED_TARGETS: Partial<Record<string, TracedTarget>> = {
   'tools/call': {
     param: 'name',
     attributes: (name) => ({ 'gen_ai.operation.name': 'execute_tool', 'gen_ai.tool.name': name }),
@@ -74,13 +71,14 @@ function describeRequest(
 }
 
 function recordError(span: Span, error: unknown): void {
+  span.setStatus({ code: SpanStatusCode.ERROR, message: error instanceof Error ? error.message : String(error) })
   if (error instanceof ProtocolError) {
     const code = String(error.code)
     span.setAttributes({ 'error.type': code, 'rpc.response.status_code': code })
-    span.setStatus({ code: SpanStatusCode.ERROR, message: error.message })
-    return
+  } else if (error instanceof Error) {
+    span.setAttribute('error.type', error.name)
+    span.recordException(error)
+  } else {
+    span.setAttribute('error.type', '_OTHER')
   }
-  span.setAttribute('error.type', error instanceof Error ? error.name : '_OTHER')
-  if (error instanceof Error) span.recordException(error)
-  span.setStatus({ code: SpanStatusCode.ERROR, message: String(error) })
 }
