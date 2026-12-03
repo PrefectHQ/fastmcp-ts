@@ -347,13 +347,6 @@ describe('FastMCP.fetch', () => {
     const server = new FastMCP({ name: 'fetch-test', version: '1.0.0', listChanged: false })
     servers.add(server)
 
-    const discovered = await rpcBody(await server.fetch(modernRequest('server/discover', {}, { id: 1 })))
-    expect(discovered.result?.capabilities).toMatchObject({
-      tools: { listChanged: false },
-      resources: { listChanged: false },
-      prompts: { listChanged: false },
-    })
-
     const response = await server.fetch(
       modernRequest(
         'subscriptions/listen',

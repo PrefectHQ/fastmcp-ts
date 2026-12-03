@@ -207,8 +207,8 @@ export interface FastMCPOptions {
    */
   eventBus?: ServerEventBus
   /**
-   * Whether the server advertises `listChanged` for tools, resources, and prompts,
-   * and sends their `list_changed` notifications. Default: true.
+   * Whether the server advertises `listChanged` for tools, resources, and prompts.
+   * Default: true.
    *
    * Set `false` when the component lists are fixed at startup, such as a server
    * served from a serverless function through `fetch()`. A modern (2026-07-28)
@@ -1394,7 +1394,6 @@ export class FastMCP {
   }
 
   private _notifyToolListChanged(): void {
-    if (!this._listChanged) return
     this._primaryServer.sendToolListChanged().catch(() => {})
     this._stdioServer?.sendToolListChanged().catch(() => {})
     for (const { server } of this._sessions.values()) {
@@ -1411,7 +1410,6 @@ export class FastMCP {
   }
 
   private _notifyResourceListChanged(): void {
-    if (!this._listChanged) return
     this._primaryServer.sendResourceListChanged().catch(() => {})
     this._stdioServer?.sendResourceListChanged().catch(() => {})
     for (const { server } of this._sessions.values()) {
@@ -1421,7 +1419,6 @@ export class FastMCP {
   }
 
   private _notifyPromptListChanged(): void {
-    if (!this._listChanged) return
     this._primaryServer.sendPromptListChanged().catch(() => {})
     this._stdioServer?.sendPromptListChanged().catch(() => {})
     for (const { server } of this._sessions.values()) {
