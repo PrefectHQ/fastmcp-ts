@@ -70,7 +70,7 @@ describe('OpenTelemetry server spans', () => {
     expect(span.status.code).toBe(SpanStatusCode.UNSET)
   })
 
-  it('marks a tool that throws as a tool error', async () => {
+  it('marks a tool that throws as a tool error and keeps its exception', async () => {
     const server = new FastMCP({ name: 'telemetry-test' })
     server.tool({ name: 'fail', description: 'Always throws' }, () => {
       throw new Error('boom')
@@ -81,6 +81,7 @@ describe('OpenTelemetry server spans', () => {
     const span = await finishedSpan('tools/call fail')
     expect(span.attributes['error.type']).toBe('tool_error')
     expect(span.status.code).toBe(SpanStatusCode.ERROR)
+    expect(span.events).toMatchObject([{ name: 'exception', attributes: { 'exception.message': 'boom' } }])
   })
 
   it('names an unknown tool call by its method alone and does not mark it as a server error', async () => {

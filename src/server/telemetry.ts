@@ -1,6 +1,6 @@
 import { SpanKind, SpanStatusCode, context, propagation, trace, type Attributes, type Span } from '@opentelemetry/api'
 import { PROTOCOL_VERSION_META_KEY, ProtocolError, ProtocolErrorCode, Server } from '@modelcontextprotocol/server'
-import type { JSONRPCRequest, Result, ServerContext } from '@modelcontextprotocol/server'
+import type { CallToolResult, JSONRPCRequest, Result, ServerContext } from '@modelcontextprotocol/server'
 
 type RequestHandler = (request: JSONRPCRequest, ctx: ServerContext) => Promise<Result>
 
@@ -49,6 +49,12 @@ export class TracedServer extends Server {
       )
     }
   }
+}
+
+/** Turns a tool's failure into the error result the client sees, keeping the exception on the request's span. */
+export function toolErrorResult(err: unknown): CallToolResult {
+  trace.getActiveSpan()?.recordException(err instanceof Error ? err : String(err))
+  return { content: [{ type: 'text', text: err instanceof Error ? err.message : String(err) }], isError: true }
 }
 
 function namedTarget(method: string, request: JSONRPCRequest): string | undefined {

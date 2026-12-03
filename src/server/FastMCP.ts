@@ -60,7 +60,7 @@ import { corsPreflightHeaders, corsResponseHeaders, resolveCors } from './cors'
 import type { CorsOptions, ResolvedCors } from './cors'
 import { resolveLogger } from './logger'
 import type { Logger, FrameworkLogLevel, ResolvedLogger } from './logger'
-import { TracedServer } from './telemetry'
+import { TracedServer, toolErrorResult } from './telemetry'
 
 function prefixResourceUri(uri: string, prefix: string): string {
   const idx = uri.indexOf('://')
@@ -855,10 +855,7 @@ export class FastMCP {
           )
         } catch (err) {
           if (err instanceof ProtocolError) throw err
-          return {
-            content: [{ type: 'text' as const, text: err instanceof Error ? err.message : String(err) }],
-            isError: true,
-          }
+          return toolErrorResult(err)
         }
       }
 
@@ -927,10 +924,7 @@ export class FastMCP {
         )
       } catch (err) {
         if (err instanceof ProtocolError) throw err
-        return {
-          content: [{ type: 'text' as const, text: err instanceof Error ? err.message : String(err) }],
-          isError: true,
-        }
+        return toolErrorResult(err)
       }
     })
 
@@ -1661,10 +1655,7 @@ export class FastMCP {
       )
     } catch (err) {
       if (err instanceof ProtocolError) throw err
-      return {
-        content: [{ type: 'text' as const, text: err instanceof Error ? err.message : String(err) }],
-        isError: true,
-      }
+      return toolErrorResult(err)
     }
   }
 
