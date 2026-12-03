@@ -74,6 +74,7 @@ interface RpcBody {
   jsonrpc?: string
   id?: unknown
   method?: string
+  params?: Record<string, unknown>
   result?: Record<string, unknown>
   error?: { code: number; message: string; data?: unknown }
 }
@@ -340,6 +341,32 @@ describe('FastMCP.fetch', () => {
         new Promise<false>((resolve) => setTimeout(() => resolve(false), 1_000)),
       ]),
     ).resolves.toBe(true)
+  })
+
+  it('acknowledges and closes subscriptions/listen when listChanged is off', async () => {
+    const server = new FastMCP({ name: 'fetch-test', version: '1.0.0', listChanged: false })
+    servers.add(server)
+
+    const discovered = await rpcBody(await server.fetch(modernRequest('server/discover', {}, { id: 1 })))
+    expect(discovered.result?.capabilities).toMatchObject({
+      tools: { listChanged: false },
+      resources: { listChanged: false },
+      prompts: { listChanged: false },
+    })
+
+    const response = await server.fetch(
+      modernRequest(
+        'subscriptions/listen',
+        { notifications: { toolsListChanged: true, resourcesListChanged: true, promptsListChanged: true } },
+        { id: 7 },
+      ),
+    )
+    const events = createSseReader(response.body!)
+    const ack = await events.next()
+    expect(ack.method).toBe('notifications/subscriptions/acknowledged')
+    expect(ack.params?.notifications).toEqual({})
+    expect((await events.next()).result?.resultType).toBe('complete')
+    expect((await events.reader.read()).done).toBe(true)
   })
 
   it('uses fresh legacy state for every fetch request', async () => {
