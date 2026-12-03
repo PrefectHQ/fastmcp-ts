@@ -22,20 +22,24 @@ afterAll(() => {
   context.disable()
 })
 
-function callTool(server: FastMCP, name: string, authInfo?: AuthInfo): Promise<Response> {
+function send(server: FastMCP, method: string, params: Record<string, unknown>, authInfo?: AuthInfo): Promise<Response> {
   const request = new Request('https://example.test/mcp', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: {} } }),
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
   })
   return server.fetch(request, authInfo ? { authInfo } : undefined)
+}
+
+function callTool(server: FastMCP, name: string, authInfo?: AuthInfo): Promise<Response> {
+  return send(server, 'tools/call', { name, arguments: {} }, authInfo)
 }
 
 async function finishedSpan(name: string) {
   await provider.forceFlush()
   const span = exporter.getFinishedSpans().find((s) => s.name === name)
-  expect(span, `no finished span named "${name}"`).toBeDefined()
-  return span!
+  if (!span) throw new Error(`no finished span named "${name}"`)
+  return span
 }
 
 describe('OpenTelemetry server spans', () => {
@@ -78,6 +82,16 @@ describe('OpenTelemetry server spans', () => {
     const span = await finishedSpan('tools/call missing')
     expect(span.attributes).toMatchObject({ 'error.type': '-32602', 'rpc.response.status_code': '-32602' })
     expect(span.status.code).toBe(SpanStatusCode.ERROR)
+  })
+
+  it('records the resource a read targets', async () => {
+    const server = new FastMCP({ name: 'telemetry-test' })
+    server.resource({ uri: 'memo://greeting', name: 'greeting' }, () => 'Hello')
+
+    await (await send(server, 'resources/read', { uri: 'memo://greeting' })).text()
+
+    const span = await finishedSpan('resources/read memo://greeting')
+    expect(span.attributes).toMatchObject({ 'mcp.method.name': 'resources/read', 'mcp.resource.uri': 'memo://greeting' })
   })
 
   it('nests the request span under the caller active span', async () => {

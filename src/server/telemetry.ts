@@ -13,12 +13,12 @@ export class TracedServer extends Server {
   protected override _wrapHandler(method: string, handler: RequestHandler): RequestHandler {
     const validated = super._wrapHandler(method, handler)
     return (request, ctx) => {
-      const target = requestTarget(method, request.params)
+      const { name, attributes } = describeRequest(method, request, ctx)
       // Looked up per request: a tracer taken at import time stays a no-op when the app
       // registers its provider later through another copy of @opentelemetry/api.
       return trace.getTracer('@prefecthq/fastmcp-ts').startActiveSpan(
-        target ? `${method} ${target}` : method,
-        { kind: SpanKind.SERVER, attributes: requestAttributes(method, target, request, ctx) },
+        name,
+        { kind: SpanKind.SERVER, attributes },
         async (span) => {
           try {
             const result = await validated(request, ctx)
@@ -39,35 +39,37 @@ export class TracedServer extends Server {
   }
 }
 
-const TARGET_ATTRIBUTE: Partial<Record<string, string>> = {
-  'tools/call': 'gen_ai.tool.name',
-  'prompts/get': 'gen_ai.prompt.name',
-  'resources/read': 'mcp.resource.uri',
-  'resources/subscribe': 'mcp.resource.uri',
-  'resources/unsubscribe': 'mcp.resource.uri',
+const RESOURCE_TARGET = { param: 'uri', attributes: (uri: string) => ({ 'mcp.resource.uri': uri }) } as const
+
+const TRACED_TARGETS: Partial<Record<string, { param: 'name' | 'uri'; attributes: (target: string) => Attributes }>> = {
+  'tools/call': {
+    param: 'name',
+    attributes: (name) => ({ 'gen_ai.operation.name': 'execute_tool', 'gen_ai.tool.name': name }),
+  },
+  'prompts/get': { param: 'name', attributes: (name) => ({ 'gen_ai.prompt.name': name }) },
+  'resources/read': RESOURCE_TARGET,
+  'resources/subscribe': RESOURCE_TARGET,
+  'resources/unsubscribe': RESOURCE_TARGET,
 }
 
-function requestTarget(method: string, params: JSONRPCRequest['params']): string | undefined {
-  if (!TARGET_ATTRIBUTE[method]) return undefined
-  const target = params?.name ?? params?.uri
-  return typeof target === 'string' ? target : undefined
-}
-
-function requestAttributes(
+function describeRequest(
   method: string,
-  target: string | undefined,
   request: JSONRPCRequest,
   ctx: ServerContext,
-): Attributes {
-  const targetAttribute = TARGET_ATTRIBUTE[method]
+): { name: string; attributes: Attributes } {
+  const traced = TRACED_TARGETS[method]
+  const rawTarget = traced && request.params?.[traced.param]
+  const target = typeof rawTarget === 'string' ? rawTarget : undefined
   const userId = ctx.http?.authInfo?.clientId
   return {
-    'mcp.method.name': method,
-    'jsonrpc.request.id': String(request.id),
-    ...(method === 'tools/call' ? { 'gen_ai.operation.name': 'execute_tool' } : {}),
-    ...(targetAttribute && target ? { [targetAttribute]: target } : {}),
-    ...(userId ? { 'enduser.id': userId } : {}),
-    ...(ctx.sessionId ? { 'mcp.session.id': ctx.sessionId } : {}),
+    name: target ? `${method} ${target}` : method,
+    attributes: {
+      'mcp.method.name': method,
+      'jsonrpc.request.id': String(request.id),
+      ...(traced && target ? traced.attributes(target) : {}),
+      ...(userId ? { 'enduser.id': userId } : {}),
+      ...(ctx.sessionId ? { 'mcp.session.id': ctx.sessionId } : {}),
+    },
   }
 }
 
