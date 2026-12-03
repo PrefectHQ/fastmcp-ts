@@ -1,0 +1,97 @@
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { SpanKind, SpanStatusCode, context, trace } from '@opentelemetry/api'
+import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-hooks'
+import { InMemorySpanExporter, SimpleSpanProcessor, TracerProvider } from '@opentelemetry/sdk-trace'
+import { FastMCP } from 'fastmcp-ts/server'
+import type { AuthInfo } from 'fastmcp-ts/server'
+
+const exporter = new InMemorySpanExporter()
+const provider = new TracerProvider({ spanProcessors: [new SimpleSpanProcessor({ exporter })] })
+
+beforeAll(() => {
+  context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable())
+  trace.setGlobalTracerProvider(provider)
+})
+
+afterEach(() => {
+  exporter.reset()
+})
+
+afterAll(() => {
+  trace.disable()
+  context.disable()
+})
+
+function callTool(server: FastMCP, name: string, authInfo?: AuthInfo): Promise<Response> {
+  const request = new Request('https://example.test/mcp', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: {} } }),
+  })
+  return server.fetch(request, authInfo ? { authInfo } : undefined)
+}
+
+async function finishedSpan(name: string) {
+  await provider.forceFlush()
+  const span = exporter.getFinishedSpans().find((s) => s.name === name)
+  expect(span, `no finished span named "${name}"`).toBeDefined()
+  return span!
+}
+
+describe('OpenTelemetry server spans', () => {
+  it('records a tool call with the tool and the caller', async () => {
+    const server = new FastMCP({ name: 'telemetry-test' })
+    server.tool({ name: 'ping', description: 'Return pong' }, () => 'pong')
+
+    await (await callTool(server, 'ping', { token: 't', clientId: 'actor-1', scopes: [] })).text()
+
+    const span = await finishedSpan('tools/call ping')
+    expect(span.kind).toBe(SpanKind.SERVER)
+    expect(span.attributes).toMatchObject({
+      'mcp.method.name': 'tools/call',
+      'gen_ai.operation.name': 'execute_tool',
+      'gen_ai.tool.name': 'ping',
+      'jsonrpc.request.id': '1',
+      'enduser.id': 'actor-1',
+    })
+    expect(span.status.code).not.toBe(SpanStatusCode.ERROR)
+  })
+
+  it('marks a tool that throws as a tool error', async () => {
+    const server = new FastMCP({ name: 'telemetry-test' })
+    server.tool({ name: 'fail', description: 'Always throws' }, () => {
+      throw new Error('boom')
+    })
+
+    await (await callTool(server, 'fail')).text()
+
+    const span = await finishedSpan('tools/call fail')
+    expect(span.attributes['error.type']).toBe('tool_error')
+    expect(span.status.code).toBe(SpanStatusCode.ERROR)
+  })
+
+  it('records a call to an unknown tool as its JSON-RPC error code', async () => {
+    const server = new FastMCP({ name: 'telemetry-test' })
+
+    await (await callTool(server, 'missing')).text()
+
+    const span = await finishedSpan('tools/call missing')
+    expect(span.attributes).toMatchObject({ 'error.type': '-32602', 'rpc.response.status_code': '-32602' })
+    expect(span.status.code).toBe(SpanStatusCode.ERROR)
+  })
+
+  it('nests the request span under the caller active span', async () => {
+    const server = new FastMCP({ name: 'telemetry-test' })
+    server.tool({ name: 'ping', description: 'Return pong' }, () => 'pong')
+
+    await trace.getTracer('test').startActiveSpan('POST /mcp', async (httpSpan) => {
+      await (await callTool(server, 'ping')).text()
+      httpSpan.end()
+    })
+
+    const httpSpan = await finishedSpan('POST /mcp')
+    const toolSpan = await finishedSpan('tools/call ping')
+    expect(toolSpan.spanContext().traceId).toBe(httpSpan.spanContext().traceId)
+    expect(toolSpan.parentSpanContext?.spanId).toBe(httpSpan.spanContext().spanId)
+  })
+})

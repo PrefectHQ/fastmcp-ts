@@ -60,6 +60,7 @@ import { corsPreflightHeaders, corsResponseHeaders, resolveCors } from './cors'
 import type { CorsOptions, ResolvedCors } from './cors'
 import { resolveLogger } from './logger'
 import type { Logger, FrameworkLogLevel, ResolvedLogger } from './logger'
+import { TracedServer } from './telemetry'
 
 function prefixResourceUri(uri: string, prefix: string): string {
   const idx = uri.indexOf('://')
@@ -617,7 +618,7 @@ export class FastMCP {
       ...(this._hasUiComponents() ? { [UI_EXTENSION_KEY]: { mimeTypes: [UI_RESOURCE_MIME_TYPE] } } : {}),
       ...(this._skillRegistry.enabled ? { [SKILLS_EXTENSION_ID]: {} } : {}),
     }
-    const server = new Server(
+    const server = new TracedServer(
       { name: this.name, version: this.version },
       {
         capabilities: { tools: { listChanged: this._listChanged }, resources: { listChanged: this._listChanged, ...(opts?.stateless ? {} : { subscribe: true }) }, prompts: { listChanged: this._listChanged }, logging: {}, completions: {}, ...(Object.keys(extensions).length ? { extensions } : {}) },

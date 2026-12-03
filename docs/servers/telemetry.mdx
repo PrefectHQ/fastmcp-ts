@@ -1,0 +1,37 @@
+---
+title: "Telemetry"
+description: "OpenTelemetry spans for every MCP request your server handles"
+icon: "activity"
+---
+
+FastMCP traces every MCP request your server handles with [OpenTelemetry](https://opentelemetry.io). Each request becomes one server span, named and attributed with the [OpenTelemetry semantic conventions for MCP](https://github.com/open-telemetry/semantic-conventions-genai/blob/main/docs/gen-ai/mcp.md), so any tracing backend can answer which tools ran, for whom, and which ones failed.
+
+There is nothing to turn on in FastMCP. Spans go to whatever tracer provider your application registers, and without one they cost nothing. Register a provider once at startup, before the server handles requests:
+
+```typescript server.ts
+import { NodeSDK } from '@opentelemetry/sdk-node'
+import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http'
+import { FastMCP } from '@prefecthq/fastmcp-ts/server'
+
+new NodeSDK({ traceExporter: new OTLPTraceExporter() }).start()
+
+const mcp = new FastMCP({ name: 'weather' })
+```
+
+## What a span records
+
+A span covers the request from the moment the server receives it to its response, so it includes the requests FastMCP rejects before your code runs: an unknown tool, or a caller the tool's auth check refuses. The span is named after the MCP method and its target, such as `tools/call get_forecast` or `resources/read weather://alerts`.
+
+| Attribute | Value |
+|---|---|
+| `mcp.method.name` | The MCP method, such as `tools/call` or `tools/list` |
+| `gen_ai.tool.name` | The tool a `tools/call` request names |
+| `gen_ai.prompt.name` | The prompt a `prompts/get` request names |
+| `mcp.resource.uri` | The resource a `resources/read` request names |
+| `jsonrpc.request.id` | The JSON-RPC request ID |
+| `enduser.id` | The `clientId` of the request's access token, when the request is authenticated |
+| `mcp.session.id` | The session ID, on a sessionful legacy HTTP connection |
+
+A failed request sets the span status to error and records why in `error.type`. A protocol error, such as an unknown tool or invalid arguments, records its JSON-RPC error code. A tool that throws records `tool_error`, because FastMCP returns a tool's failure to the client as a tool result rather than a protocol error.
+
+When your application serves MCP inside a request it already traces, for example through [`fetch()`](/servers/running) in a framework route, the MCP span nests under that request's span. One trace then shows the HTTP request, the MCP call it carried, and the work the tool did.
