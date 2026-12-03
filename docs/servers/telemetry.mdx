@@ -20,7 +20,7 @@ const mcp = new FastMCP({ name: 'weather' })
 
 ## What a span records
 
-A span covers the request from the moment the server receives it to its response, so it includes the requests FastMCP rejects before your code runs: an unknown tool, or a caller the tool's auth check refuses. The span is named after the MCP method and its target, such as `tools/call get_forecast` or `resources/read weather://alerts`.
+A span covers the request from the moment the server receives it to its response, so it includes the requests FastMCP rejects before your code runs: an unknown tool, or a caller the tool's auth check refuses. The span is named after the MCP method, plus the tool or prompt it names, such as `tools/call get_forecast` or `prompts/get summarize`. When the server rejects that name, for example because no such tool exists, the span is named after the method alone, so a client cannot fill your tracing backend with made-up span names.
 
 | Attribute | Value |
 |---|---|
@@ -29,9 +29,13 @@ A span covers the request from the moment the server receives it to its response
 | `gen_ai.prompt.name` | The prompt a `prompts/get` request names |
 | `mcp.resource.uri` | The resource a `resources/read` request names |
 | `jsonrpc.request.id` | The JSON-RPC request ID |
+| `mcp.protocol.version` | The MCP protocol version the request was sent with |
+| `network.protocol.name`, `network.transport` | `http` and `tcp`, when the request arrived over HTTP |
 | `enduser.id` | The `clientId` of the request's access token, when the request is authenticated |
 | `mcp.session.id` | The session ID, on a sessionful legacy HTTP connection |
 
-A failed request sets the span status to error and records why in `error.type`. A protocol error, such as an unknown tool or invalid arguments, records its JSON-RPC error code. A tool that throws records `tool_error`, because FastMCP returns a tool's failure to the client as a tool result rather than a protocol error.
+A request that ends in a JSON-RPC error records the code in `rpc.response.status_code`. When the server is at fault, the span status is set to error and `error.type` repeats the code: a resource or prompt handler that throws records `-32603`, along with the exception. When the client sent something the server could not serve, such as an unknown tool, invalid arguments, or a missing resource, the span keeps the code but is not marked as an error. A tool that throws records `tool_error` and an error status, because FastMCP returns a tool's failure to the client as a tool result rather than a protocol error.
 
 When your application serves MCP inside a request it already traces, for example through [`fetch()`](/servers/running) in a framework route, the MCP span nests under that request's span. One trace then shows the HTTP request, the MCP call it carried, and the work the tool did.
+
+When the client sends its own trace context in the request's `_meta` (`traceparent` and `tracestate`), the MCP span continues the client's trace instead and links to your application's request span. This needs a registered propagator, which `NodeSDK` sets up by default.

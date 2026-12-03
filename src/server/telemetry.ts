@@ -1,21 +1,32 @@
-import { SpanKind, SpanStatusCode, trace, type Attributes, type Span } from '@opentelemetry/api'
-import { ProtocolError, Server } from '@modelcontextprotocol/server'
+import { SpanKind, SpanStatusCode, context, propagation, trace, type Attributes, type Span } from '@opentelemetry/api'
+import { PROTOCOL_VERSION_META_KEY, ProtocolError, ProtocolErrorCode, Server } from '@modelcontextprotocol/server'
 import type { JSONRPCRequest, Result, ServerContext } from '@modelcontextprotocol/server'
 
 type RequestHandler = (request: JSONRPCRequest, ctx: ServerContext) => Promise<Result>
 
-type TracedTarget = { param: 'name' | 'uri'; attributes: (target: string) => Attributes }
+const CALLER_ERROR_CODES = new Set<number>([
+  ProtocolErrorCode.ParseError,
+  ProtocolErrorCode.InvalidRequest,
+  ProtocolErrorCode.MethodNotFound,
+  ProtocolErrorCode.InvalidParams,
+  ProtocolErrorCode.ResourceNotFound,
+])
 
 export class TracedServer extends Server {
   protected override _wrapHandler(method: string, handler: RequestHandler): RequestHandler {
     const validated = super._wrapHandler(method, handler)
     return (request, ctx) => {
-      const { name, attributes } = describeRequest(method, request, ctx)
+      const target = namedTarget(method, request)
+      const ambient = context.active()
+      const parent = propagation.extract(ambient, ctx.mcpReq._meta ?? {})
+      const ambientSpan = trace.getSpanContext(ambient)
+      const links = parent !== ambient && ambientSpan ? [{ context: ambientSpan }] : []
       // Looked up per request: a tracer taken at import time stays a no-op when the app
       // registers its provider later through another copy of @opentelemetry/api.
       return trace.getTracer('@prefecthq/fastmcp-ts').startActiveSpan(
-        name,
-        { kind: SpanKind.SERVER, attributes },
+        target ? `${method} ${target}` : method,
+        { kind: SpanKind.SERVER, attributes: requestAttributes(method, request, ctx, target), links },
+        parent,
         async (span) => {
           try {
             const result = await validated(request, ctx)
@@ -26,6 +37,10 @@ export class TracedServer extends Server {
             return result
           } catch (error) {
             recordError(span, error)
+            // The client chose this name and the server rejected it, so it must not shape the span name.
+            if (target && error instanceof ProtocolError && error.code === ProtocolErrorCode.InvalidParams) {
+              span.updateName(method)
+            }
             throw error
           } finally {
             span.end()
@@ -36,49 +51,40 @@ export class TracedServer extends Server {
   }
 }
 
-const RESOURCE_TARGET: TracedTarget = { param: 'uri', attributes: (uri) => ({ 'mcp.resource.uri': uri }) }
-
-const TRACED_TARGETS: Partial<Record<string, TracedTarget>> = {
-  'tools/call': {
-    param: 'name',
-    attributes: (name) => ({ 'gen_ai.operation.name': 'execute_tool', 'gen_ai.tool.name': name }),
-  },
-  'prompts/get': { param: 'name', attributes: (name) => ({ 'gen_ai.prompt.name': name }) },
-  'resources/read': RESOURCE_TARGET,
-  'resources/subscribe': RESOURCE_TARGET,
-  'resources/unsubscribe': RESOURCE_TARGET,
+function namedTarget(method: string, request: JSONRPCRequest): string | undefined {
+  if (method !== 'tools/call' && method !== 'prompts/get') return undefined
+  const name = request.params?.name
+  return typeof name === 'string' ? name : undefined
 }
 
-function describeRequest(
+function requestAttributes(
   method: string,
   request: JSONRPCRequest,
   ctx: ServerContext,
-): { name: string; attributes: Attributes } {
-  const traced = TRACED_TARGETS[method]
-  const rawTarget = traced && request.params?.[traced.param]
-  const target = typeof rawTarget === 'string' ? rawTarget : undefined
+  target: string | undefined,
+): Attributes {
+  const uri = request.params?.uri
+  const protocolVersion =
+    ctx.mcpReq._meta?.[PROTOCOL_VERSION_META_KEY] ?? ctx.http?.req?.headers.get('mcp-protocol-version')
   const userId = ctx.http?.authInfo?.clientId
   return {
-    name: target ? `${method} ${target}` : method,
-    attributes: {
-      'mcp.method.name': method,
-      'jsonrpc.request.id': String(request.id),
-      ...(traced && target ? traced.attributes(target) : {}),
-      ...(userId ? { 'enduser.id': userId } : {}),
-      ...(ctx.sessionId ? { 'mcp.session.id': ctx.sessionId } : {}),
-    },
+    'mcp.method.name': method,
+    'jsonrpc.request.id': String(request.id),
+    ...(method === 'tools/call' && { 'gen_ai.operation.name': 'execute_tool', ...(target && { 'gen_ai.tool.name': target }) }),
+    ...(method === 'prompts/get' && target && { 'gen_ai.prompt.name': target }),
+    ...(method.startsWith('resources/') && typeof uri === 'string' && { 'mcp.resource.uri': uri }),
+    ...(typeof protocolVersion === 'string' && { 'mcp.protocol.version': protocolVersion }),
+    ...(ctx.http && { 'network.protocol.name': 'http', 'network.transport': 'tcp' }),
+    ...(userId && { 'enduser.id': userId }),
+    ...(ctx.sessionId && { 'mcp.session.id': ctx.sessionId }),
   }
 }
 
 function recordError(span: Span, error: unknown): void {
+  const code = error instanceof ProtocolError ? error.code : ProtocolErrorCode.InternalError
+  span.setAttribute('rpc.response.status_code', String(code))
+  if (CALLER_ERROR_CODES.has(code)) return
+  span.setAttribute('error.type', String(code))
   span.setStatus({ code: SpanStatusCode.ERROR, message: error instanceof Error ? error.message : String(error) })
-  if (error instanceof ProtocolError) {
-    const code = String(error.code)
-    span.setAttributes({ 'error.type': code, 'rpc.response.status_code': code })
-  } else if (error instanceof Error) {
-    span.setAttribute('error.type', error.name)
-    span.recordException(error)
-  } else {
-    span.setAttribute('error.type', '_OTHER')
-  }
+  if (!(error instanceof ProtocolError) && error instanceof Error) span.recordException(error)
 }
