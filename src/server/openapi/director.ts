@@ -199,20 +199,46 @@ function quotePathValue(value: string): string {
     .replace(/\./g, '%2E')
 }
 
+const PATH_TEMPLATE_PARAM = /\{([^{}]+)\}/g
+
+function pathTemplateNames(pathTemplate: string): string[] {
+  return [...new Set(Array.from(pathTemplate.matchAll(PATH_TEMPLATE_PARAM), (match) => match[1]))]
+}
+
 /**
- * Substitute path parameters into the template and join with the base URL.
- * A missing value throws: the literal `{name}` placeholder would otherwise be
- * sent, and the server's 404 hides the caller's mistake.
+ * Name the arguments for declared path parameters that have no value.
+ *
+ * A path parameter is satisfied when any argument mapped to it is present and
+ * not null; `buildRequest` drops null path values, so null counts as missing.
+ * Only parameters that appear in the path template and that the caller can
+ * supply through the parameter map are checked. A template placeholder with no
+ * declared parameter is a spec fault, which `buildRequest` still reports.
  */
-function buildUrl(route: HTTPRoute, pathParams: Record<string, unknown>, baseUrl: string): string {
-  const missing = route.parameters
-    .filter((p) => p.location === 'path' && pathParams[p.name] === undefined)
-    .map((p) => p.name)
+export function missingPathArguments(route: HTTPRoute, args: Record<string, unknown>): string[] {
+  const templateNames = new Set(pathTemplateNames(route.path))
+  const aliases = new Map<string, string[]>()
+  for (const [argName, mapping] of Object.entries(route.parameterMap)) {
+    if (mapping.location === 'path') {
+      aliases.set(mapping.openapiName, [...(aliases.get(mapping.openapiName) ?? []), argName])
+    }
+  }
+  return route.parameters.flatMap((param) => {
+    if (param.location !== 'path' || !templateNames.has(param.name)) return []
+    const names = aliases.get(param.name)
+    if (!names) return []
+    return names.every((name) => args[name] === undefined || args[name] === null) ? [names[0]] : []
+  })
+}
+
+/** Substitute path parameters into the template and join with the base URL. */
+function buildUrl(pathTemplate: string, pathParams: Record<string, unknown>, baseUrl: string): string {
+  const missing = pathTemplateNames(pathTemplate).filter((name) => !(name in pathParams))
   if (missing.length > 0) {
-    throw new Error(`Missing required path parameters: ${missing.join(', ')}`)
+    const names = missing.map((name) => `'${name}'`).join(', ')
+    throw new Error(`Missing required path parameters: {${names}}`)
   }
 
-  let urlPath = route.path
+  let urlPath = pathTemplate
   for (const [paramName, paramValue] of Object.entries(pathParams)) {
     const placeholder = `{${paramName}}`
     if (urlPath.includes(placeholder)) {
@@ -241,7 +267,7 @@ export function buildRequest(
 
   const serializedQuery = serializeQueryParams(route, queryParams)
 
-  const url = new URL(buildUrl(route, pathParams, baseUrl))
+  const url = new URL(buildUrl(route.path, pathParams, baseUrl))
   for (const [key, value] of Object.entries(serializedQuery)) {
     if (Array.isArray(value)) {
       for (const item of value) url.searchParams.append(key, queryScalarToStr(item))
