@@ -199,9 +199,20 @@ function quotePathValue(value: string): string {
     .replace(/\./g, '%2E')
 }
 
-/** Substitute path parameters into the template and join with the base URL. */
-function buildUrl(pathTemplate: string, pathParams: Record<string, unknown>, baseUrl: string): string {
-  let urlPath = pathTemplate
+/**
+ * Substitute path parameters into the template and join with the base URL.
+ * A missing value throws: the literal `{name}` placeholder would otherwise be
+ * sent, and the server's 404 hides the caller's mistake.
+ */
+function buildUrl(route: HTTPRoute, pathParams: Record<string, unknown>, baseUrl: string): string {
+  const missing = route.parameters
+    .filter((p) => p.location === 'path' && pathParams[p.name] === undefined)
+    .map((p) => p.name)
+  if (missing.length > 0) {
+    throw new Error(`Missing required path parameters: ${missing.join(', ')}`)
+  }
+
+  let urlPath = route.path
   for (const [paramName, paramValue] of Object.entries(pathParams)) {
     const placeholder = `{${paramName}}`
     if (urlPath.includes(placeholder)) {
@@ -230,7 +241,7 @@ export function buildRequest(
 
   const serializedQuery = serializeQueryParams(route, queryParams)
 
-  const url = new URL(buildUrl(route.path, pathParams, baseUrl))
+  const url = new URL(buildUrl(route, pathParams, baseUrl))
   for (const [key, value] of Object.entries(serializedQuery)) {
     if (Array.isArray(value)) {
       for (const item of value) url.searchParams.append(key, queryScalarToStr(item))
