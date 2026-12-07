@@ -95,6 +95,29 @@ describe('Server — Composition', () => {
       expect(result.structuredContent).toEqual({ size: 3 })
     })
 
+    it('a tool mounted through an intermediate server validates once, at the leaf', async () => {
+      const leaf = track(new FastMCP({ name: 'leaf' }))
+      leaf.tool(
+        {
+          name: 'length',
+          description: 'length of the text',
+          input: z.object({ text: z.string() }).transform(({ text }) => ({ size: text.length })),
+          output: z.object({ size: z.number() }),
+        },
+        ({ size }) => ({ size }),
+      )
+
+      const middle = track(new FastMCP({ name: 'middle' }))
+      middle.mount(leaf)
+
+      const parent = track(new FastMCP({ name: 'parent' }))
+      parent.mount(middle)
+
+      const client = await trackedClient(parent)
+      const result = await client.callTool({ name: 'length', arguments: { text: 'abcd' } })
+      expect(result.structuredContent).toEqual({ size: 4 })
+    })
+
     it("a mounted server's resources are accessible via the parent", async () => {
       const child = track(new FastMCP({ name: 'child' }))
       child.resource({ uri: 'memo://readme', name: 'readme' }, () => 'hello')
