@@ -1,5 +1,11 @@
 # @prefecthq/fastmcp-ts
 
+## 1.19.0
+
+### Minor Changes
+
+- 5405d63: `FastMCP` takes optional `title`, `description`, `websiteUrl`, and `icons` options and serves them in `serverInfo`, so clients and server directories can show a display name, summary, website, and icon for the server.
+
 ## 1.18.2
 
 ### Patch Changes
